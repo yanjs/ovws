@@ -1,0 +1,240 @@
+#!/bin/bash
+# ovws — overlay workspace: virtual env for AI agents
+set -euo pipefail
+
+OVWS="${OVWS:-ovws}"
+O_DATA_HOME="${HOME}/.ovws"
+
+# --- 辅助函数 ---
+
+abs_path() { cd "$1" 2>/dev/null && pwd; }
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+Usage: $OVWS <command> [args]
+
+Commands:
+  enter [name] [--passthrough DIR]...
+                   Enter a virtual environment (default: auto-generated name)
+  list             List all containers in current namespace
+  merge <name>     Merge container changes into host
+  rm <name>        Delete container data
+  help             Show this help
+  version          Show version
+EOF
+}
+
+# --- 名称空间路径 ---
+
+ns_path() {
+    local pwd_abs
+    pwd_abs=$(abs_path "$PWD")
+    pwd_abs="${pwd_abs%/}"
+    echo "${O_DATA_HOME}${pwd_abs}/containers"
+}
+
+# --- 命令: version ---
+
+cmd_version() { echo "0.1.0"; }
+
+# --- 命令: help ---
+
+cmd_help() { usage; }
+
+# --- 命令: enter ---
+
+cmd_enter() {
+    local name=""
+    local auto_name=false
+    local custom_passthrough=()
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --passthrough)
+                shift; [ $# -eq 0 ] && die "--passthrough requires an argument"
+                custom_passthrough+=("$1"); shift ;;
+            --help|-h)
+                echo "Usage: $OVWS enter [name] [--passthrough DIR]..."
+                echo "  name              Container name (auto-generated if omitted)"
+                echo "  --passthrough DIR  Additional passthrough directory"
+                exit 0 ;;
+            -*)
+                die "Unknown option: $1" ;;
+            *)
+                [ -n "$name" ] && die "Multiple names provided: $name, $1"
+                name="$1"; shift ;;
+        esac
+    done
+
+    # 检测嵌套
+    [ -n "${OVWS_ROOT:-}" ] && die "Already inside ovws (OVWS_ROOT=$OVWS_ROOT)"
+
+    local root_dir
+    root_dir=$(abs_path "$PWD") || die "Cannot access current directory"
+    [ "$root_dir" = "/" ] && die "Refused: cannot enter from /"
+
+    # 拒绝穿透目录
+    local default_passthrough=("$HOME/.ccache" "/tmp")
+    for d in "${default_passthrough[@]}" "${custom_passthrough[@]}"; do
+        local abs_d; abs_d=$(abs_path "$d" 2>/dev/null) || continue
+        [ "$abs_d" = "$root_dir" ] && die "Refused: current dir is a passthrough dir: $d"
+    done
+
+    # 检测 sub-mount
+    local has_submount=false
+    while IFS= read -r m; do
+        case "$m" in "$root_dir/"*) has_submount=true; break ;; esac
+    done < <(findmnt -n --raw -o TARGET 2>/dev/null || true)
+    $has_submount && die "Refused: $root_dir contains mount points, unsupported"
+
+    # 名称
+    if [ -z "$name" ]; then
+        name="container-$(date +%s)-$$"; auto_name=true
+    fi
+
+    local ns; ns=$(ns_path)
+    local container_dir="$ns/$name"
+
+    if ! $auto_name && [ ! -d "$container_dir" ]; then
+        die "Container '$name' not found in this namespace"
+    fi
+    if $auto_name && [ -d "$container_dir" ]; then
+        name="container-$(date +%s)-$$-$RANDOM"
+        container_dir="$ns/$name"
+    fi
+
+    local upper_dir="$container_dir/upper"
+    local work_dir="$container_dir/work"
+    mkdir -p "$upper_dir" "$work_dir"
+
+    local created_file="$container_dir/created"
+    [ ! -f "$created_file" ] && date +%s > "$created_file"
+
+    local merged_dir; merged_dir=$(mktemp -d)
+
+    # 组装穿透目录
+    local pass_dirs=()
+    for d in "${default_passthrough[@]}" "${custom_passthrough[@]}"; do
+        local abs_d; abs_d=$(abs_path "$d" 2>/dev/null) || abs_d="$d"
+        pass_dirs+=("$abs_d")
+    done
+
+    # --- 写内部设置脚本 ---
+    local inner; inner=$(mktemp "${TMPDIR:-/tmp}/ovws-enter-XXXXXX")
+
+    # 用 printf 逐行写入，避免 heredoc 转义问题
+    printf '%s
+' '#!/bin/bash' 'set -euo pipefail' '' \
+        '# 关闭 mount 传播' \
+        'mount --make-rprivate /' \
+        '' \
+        '# 1. 挂载 overlay' \
+        "mount -t overlay overlay -o lowerdir=\"$root_dir\",upperdir=\"$upper_dir\",workdir=\"$work_dir\" \"$merged_dir\"" \
+        '' \
+        '# 2. 用 overlay 替换当前目录' \
+        "mount --bind \"$merged_dir\" \"$root_dir\"" \
+        '' \
+        '# 3. 穿透目录（在 $root_dir 内的需 bind mount 覆盖 overlay）' > "$inner"
+
+    for d in "${pass_dirs[@]}"; do
+        # 只在穿透目录位于 $root_dir 内部时才需要 bind mount 覆盖 overlay
+        case "$d" in "$root_dir/"*)
+            printf 'if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' "$d" "$d" "$d" >> "$inner"
+            ;;
+        esac
+    done
+
+    printf '%s\n' '' \
+        '# 4. 设置环境变量' \
+        "export OVWS_ROOT=$root_dir" \
+        '' \
+        '# 5. 进入目录' \
+        "cd $root_dir" \
+        '' \
+        '# 6. 启动 shell' \
+        'exec bash' >> "$inner"
+
+    chmod +x "$inner"
+    exec unshare --user --mount --map-root-user bash "$inner"
+    rm -f "$inner"
+}
+
+# --- 命令: list ---
+
+cmd_list() {
+    local ns; ns=$(ns_path)
+    [ ! -d "$ns" ] && return
+
+    for dir in "$ns"/*/; do
+        [ -d "$dir" ] || continue
+        local name; name=$(basename "$dir")
+        local f="$dir/created"
+        local t=""
+        if [ -f "$f" ]; then
+            t=$(date -d "@$(cat "$f")" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "unknown")
+        else
+            t="unknown"
+        fi
+        printf "%-30s %s\n" "$name" "$t"
+    done
+}
+
+# --- 命令: rm ---
+
+cmd_rm() {
+    [ $# -eq 0 ] && die "Usage: $OVWS rm <name>"
+    local name="$1"
+    local ns; ns=$(ns_path)
+    local container_dir="$ns/$name"
+    [ ! -d "$container_dir" ] && die "Container '$name' not found"
+
+    local upper_dir="$container_dir/upper"
+    grep -qF "$upper_dir" /proc/mounts 2>/dev/null && die "Cannot remove running container '$name'"
+
+    rm -rf "$container_dir"
+    echo "Container '$name' removed."
+}
+
+# --- 命令: merge ---
+
+cmd_merge() {
+    [ $# -eq 0 ] && die "Usage: $OVWS merge <name>"
+    local name="$1"
+    local ns; ns=$(ns_path)
+    local container_dir="$ns/$name"
+    [ ! -d "$container_dir" ] && die "Container '$name' not found"
+
+    local root_dir; root_dir=$(abs_path "$PWD")
+    local upper_dir="$container_dir/upper"
+
+    local merge_script; merge_script="$(cd "$(dirname "$0")" && pwd)/lib/merge.py"
+    [ ! -f "$merge_script" ] && die "merge script not found: $merge_script"
+
+    if python3 "$merge_script" --lower "$root_dir" --upper "$upper_dir"; then
+        rm -rf "$container_dir"
+        echo "Container '$name' removed after merge."
+    else
+        echo "Merge failed, container data preserved."
+        exit 1
+    fi
+}
+
+# --- 主入口 ---
+
+main() {
+    [ $# -eq 0 ] && set -- enter
+    local cmd="$1"; shift
+    case "$cmd" in
+        enter|e)         cmd_enter "$@" ;;
+        list|ls|l)       cmd_list "$@" ;;
+        merge|m)         cmd_merge "$@" ;;
+        rm|remove|r)     cmd_rm "$@" ;;
+        help|--help|-h)  cmd_help "$@" ;;
+        version|--version|-v) cmd_version "$@" ;;
+        *) die "Unknown command: $cmd. Use '$OVWS help' for usage." ;;
+    esac
+}
+
+main "$@"
