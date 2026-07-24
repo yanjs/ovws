@@ -82,11 +82,13 @@ cmd_enter() {
         [ "$abs_d" = "$root_dir" ] && die "Refused: current dir is a passthrough dir: $d"
     done
 
-    # 检测 sub-mount
+    # 检测 sub-mount (用 here-string 而非进程替换, 避免 /dev/fd 依赖)
     local has_submount=false
+    local mounts_list
+    mounts_list=$(findmnt -n --raw -o TARGET 2>/dev/null || true)
     while IFS= read -r m; do
         case "$m" in "$root_dir/"*) has_submount=true; break ;; esac
-    done < <(findmnt -n --raw -o TARGET 2>/dev/null || true)
+    done <<< "$mounts_list"
     $has_submount && die "Refused: $root_dir contains mount points, unsupported"
 
     # 名称
@@ -157,7 +159,15 @@ cmd_enter() {
         'exec bash' >> "$inner"
 
     chmod +x "$inner"
-    exec unshare --user --mount --map-root-user bash "$inner"
+    # 若外层已提供 user namespace (OVWS_INNERNS=1, 如测试/CI 沙箱), 复用之,
+    # 只拿新的 mount namespace; 否则按原方式自建 userns。
+    # 不违反 4.5 (禁止嵌套): 4.5 拒绝的是已在 ovws container 内再 ovws
+    # (OVWS_ROOT 已设); 此分支条件是 OVWS_ROOT 未设但外层有 userns。
+    if [ "${OVWS_INNERNS:-0}" = "1" ]; then
+        exec unshare --mount bash "$inner"
+    else
+        exec unshare --user --mount --map-root-user bash "$inner"
+    fi
     rm -f "$inner"
 }
 
