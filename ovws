@@ -177,6 +177,16 @@ cmd_enter() {
         esac
     done
 
+    # 6. 系统目录只读: 对 /etc /usr 等做 bind -o ro (req 4.2.2.3/4/5)
+    #    userns 内不能 remount,ro 整个 /, 但对子目录 bind -o ro 可行。
+    #    必须在 overlay/穿透 bind 之后: 这些系统目录不在 $OVWS_ROOT 下, 不冲突。
+    #    /home 不在此列 — ro /home 会锁死 /home 下的穿透目录挂载点 (如 ~/.ccache)。
+    #    故 4.2.2.1($HOME)/4.2.2.6(other-user) 不由此满足, 取舍见 requirement.md 4.2.2。
+    printf '%s\n' '' '# 6. 系统目录只读 (bind -o ro)' >> "$inner"
+    for sys in /etc /usr /bin /sbin /lib /lib64 /opt; do
+        printf 'mount --bind -o ro "%s" "%s" 2>/dev/null || true\n' "$sys" "$sys" >> "$inner"
+    done
+
     printf '%s\n' '' \
         '# 4. 设置环境变量' \
         "export OVWS_ROOT=$root_dir" \

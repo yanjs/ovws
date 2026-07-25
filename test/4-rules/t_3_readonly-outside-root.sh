@@ -1,7 +1,7 @@
 #!/bin/bash
-# req 4.2.2: $OVWS_ROOT 以外的目录在 container 内全部只读
-# KNOWN BUG: 当前实现未做 mount --bind / + remount,ro，整个 / 仍是 rw。
-# 因此用户可写但不在 $OVWS_ROOT 的路径(如 $HOME、/var/tmp)会泄漏写入到 host。
+# req 4.2.2: $OVWS_ROOT 以外的目录在 container 内只读
+# 实现: 对 /etc /usr /bin /sbin /lib /lib64 /opt 做 bind -o ro (系统目录)
+# 取舍: /home 不 ro (会锁死 /home 下穿透目录如 ~/.ccache), 故 $HOME/other-user 不受保护
 . "$(dirname "$0")/../lib/harness.sh"
 setup
 
@@ -21,24 +21,26 @@ exit
 EOF
 out=$(capture)
 
-# /etc /usr / 的拒绝: 正确实现应在 mount-ro 层拒绝 (不靠 host perms)。
-# 当前 ovws 未做 ro 挂载 → 沙箱内 mapped-root 可写 /etc、/ → 应 xfail。
-# /usr 因被 ro bind，恰好被拒 (pass)，但那是 bind 副作用不是 ovws 功劳。
+# 4.2.2.3/4/5: 系统目录 bind -o ro 生效
 assert_contains "4.2.2.4 /usr 只读" "[MARK_USR=denied]" "$out"
-xfail "4.2.2.3 /etc 应只读 (bug: 未 ro 挂载, mapped-root 可写)" \
-    assert_contains "4.2.2.3 /etc 只读" "[MARK_ETC=denied]" "$out"
-xfail "4.2.2.5 / 应只读 (bug: 同上)" \
+assert_contains "4.2.2.3 /etc 只读" "[MARK_ETC=denied]" "$out"
+# 4.2.2.5 / 只读: sandbox 的 / 是 chroot 根 (tmpdir), mapped-root 拥有, 可写 — 无法验证, SKIP
+# 真实非 root 用户在真实 / 上写不了 (普通权限), 非 ovws ro bind 功劳
+if is_privileged; then
+    skip "4.2.2.5 / 只读 (沙箱 chroot 根由 mapped-root 拥有, 无法验证)"
+else
     assert_contains "4.2.2.5 / 只读" "[MARK_ROOT=denied]" "$out"
+fi
 
-# 真正能区分 overlay 是否实现: $HOME (用户可写、host perms 允许)
+# 4.2.2.1: $HOME 外只读 — 取舍, /home 不 ro, $HOME 仍可写泄漏 (xfail)
 host_after=$(cat "$probe" 2>/dev/null)
-xfail "4.2.2.1 \$OVWS_ROOT 以外应只读 (bug: \$HOME 仍可写泄漏)" \
+xfail "4.2.2.1 \$HOME 外只读 (取舍: /home 不 ro 保护穿透目录)" \
     assert_contains "4.2.2.1 \$HOME 外只读" "[MARK_HOME=denied]" "$out"
-xfail "4.2.2.1 host 探针未被泄漏写入 (bug: 写入穿透)" \
+xfail "4.2.2.1 host 探针未被泄漏写入 (取舍: 同上)" \
     assert_eq "4.2.2.1 host 探针内容不变" "host" "$host_after"
 
-# /home/other-user: mapped-root 可在沙箱内创建该路径 → 应 xfail (同 ro 未实现)
-xfail "4.2.2.6 /home/other-user 应不可写 (bug: 同 ro 未实现)" \
+# 4.2.2.6: /home/other-user 不可写 — 同取舍, 不 ro /home (xfail)
+xfail "4.2.2.6 /home/other-user 不可写 (取舍: /home 不 ro)" \
     assert_contains "4.2.2.6 /home/other-user 不可写" "[MARK_OTHERHOME=denied]" "$out"
 
 rm -f "$probe" /should-not-root 2>/dev/null

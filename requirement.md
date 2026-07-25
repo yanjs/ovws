@@ -115,7 +115,9 @@
 - [ ] 5. container 内不能在 `/` 下新建/修改/删除文件
 - [ ] 6. container 内不能在 `/home/other-user/` 下写入（不属于 `$OVWS_ROOT`）
 
-实现方案：进入新 mount namespace 后，将整个 `/` 以 `bind + remount,ro` 设为只读，再单独在 `$OVWS_ROOT` 上用 overlay mount 提供可写层。穿透目录（`/tmp` 等）在 overlay 之后 bind mount，确保可写。
+实现方案：进入新 mount namespace 后，对系统目录（`/etc`、`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`、`/opt`）逐一 `mount --bind -o ro` 设为只读（user namespace 内无法 `remount,ro` 整个 `/`），`$OVWS_ROOT` 用 overlay 提供可写层，穿透目录在 overlay 之后 bind 确保可写。
+
+**取舍**：`/home` 不设只读——`ro /home` 会锁死 `/home` 下的穿透目录挂载点（如默认穿透目录 `~/.ccache`），两者互斥。故 4.2.2.1（`$HOME` 外只读）对 `/home` 下的用户目录、4.2.2.6（`/home/other-user` 不可写）**不满足**——保护范围限于系统目录。`/home/other-user` 靠其自身 700 权限（mapped-root 可越权，属边缘场景）。
 
 ### 4.3 写入隔离
 
