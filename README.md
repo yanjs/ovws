@@ -55,7 +55,7 @@ cd ~/.local/share/ovws && git pull
 cd ~/my-project
 
 # 进入虚拟环境
-ovws
+ovws enter
 
 # 你现在在 container 中，可以随意读写
 touch test.txt
@@ -95,9 +95,9 @@ ovws rm <name>
 
 进入虚拟环境。
 
-- `ovws` 等价于 `ovws enter`
+- `ovws`（无参数）：显示帮助，不进入虚拟环境（避免误触发隔离环境）
 - 无 `name`：自动生成唯一名称并进入
-- 有 `name`：进入指定名称的容器，不存在时报错
+- 有 `name`：进入指定名称的容器；不存在则自动创建并进入，已存在则重入
 
 ### `exit`
 
@@ -134,7 +134,7 @@ ovws rm <name>
 ```bash
 # 进入
 cd /path/to/work
-ovws
+ovws enter
 
 # 在 container 中工作...
 # 编辑、编译、测试、清理，随意操作
@@ -151,11 +151,11 @@ ovws merge <name>
 ```bash
 # Agent A
 cd /shared-project
-ovws   # 容器 A
+ovws enter   # 容器 A
 
 # Agent B（另一个终端）
 cd /shared-project
-ovws   # 容器 B（与 A 隔离）
+ovws enter   # 容器 B（与 A 隔离）
 
 # 各自工作，互不影响
 # 各自 merge 或丢弃

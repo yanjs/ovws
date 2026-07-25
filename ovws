@@ -47,7 +47,6 @@ cmd_help() { usage; }
 
 cmd_enter() {
     local name=""
-    local auto_name=false
     local custom_passthrough=()
 
     while [ $# -gt 0 ]; do
@@ -91,21 +90,16 @@ cmd_enter() {
     done <<< "$mounts_list"
     $has_submount && die "Refused: $root_dir contains mount points, unsupported"
 
-    # 名称
-    if [ -z "$name" ]; then
-        name="container-$(date +%s)-$$"; auto_name=true
-    fi
-
+    # 名称: 无 name → 自动生成; 有 name → 不存在则创建, 已存在则重入
     local ns; ns=$(ns_path)
+    if [ -z "$name" ]; then
+        name="container-$(date +%s)-$$"
+        # 极小概率撞名时追加随机后缀, 保证自动名在 namespace 内唯一
+        while [ -d "$ns/$name" ]; do
+            name="container-$(date +%s)-$$-$RANDOM"
+        done
+    fi
     local container_dir="$ns/$name"
-
-    if ! $auto_name && [ ! -d "$container_dir" ]; then
-        die "Container '$name' not found in this namespace"
-    fi
-    if $auto_name && [ -d "$container_dir" ]; then
-        name="container-$(date +%s)-$$-$RANDOM"
-        container_dir="$ns/$name"
-    fi
 
     local upper_dir="$container_dir/upper"
     local work_dir="$container_dir/work"
@@ -116,34 +110,69 @@ cmd_enter() {
 
     local merged_dir; merged_dir=$(mktemp -d)
 
-    # 组装穿透目录
+    # 组装穿透目录: 只保留 host 上实际存在的 (不隐式 mkdir, 不存在的跳过)
+    # 不存在的穿透目录在 container 内走 overlay 隔离, 不穿透
     local pass_dirs=()
     for d in "${default_passthrough[@]}" "${custom_passthrough[@]}"; do
-        local abs_d; abs_d=$(abs_path "$d" 2>/dev/null) || abs_d="$d"
-        pass_dirs+=("$abs_d")
+        # 相对路径相对 $PWD (即 $root_dir) 解析为绝对
+        local abs_d
+        if [ "${d#/}" != "$d" ]; then abs_d="$d"
+        else abs_d="$root_dir/$d"; fi
+        [ -d "$abs_d" ] && pass_dirs+=("$abs_d")
     done
 
     # --- 写内部设置脚本 ---
     local inner; inner=$(mktemp "${TMPDIR:-/tmp}/ovws-enter-XXXXXX")
 
     # 用 printf 逐行写入，避免 heredoc 转义问题
+    #
+    # 挂载序列（在 mount namespace 内）:
+    #   1. make-rprivate /
+    #   2. 暂存 $root_dir 内的穿透目录到 root 外 stage 区
+    #      —— 必须在 overlay 覆盖 $root_dir 之前做: 此时穿透目录路径还是
+    #      host 真实路径, bind 源解析为 host 真实而非 overlay 视图
+    #   3. 挂 overlay 到 merged_dir (lower 跨子挂载仍可见穿透目录内容)
+    #   4. bind merged_dir -> $root_dir (overlay 覆盖 $root 视图)
+    #   5. 把暂存 (host 真实) bind 回 $root_dir 内穿透目录, 覆盖 overlay
+    #      —— 源在 root 外, 解析为 host 真实; 目标被 overlay 覆盖, bind 盖回
+    # root 外的穿透目录无需 bind: namespace 内该路径未被 overlay 覆盖, 本就是 host 真实
     printf '%s
 ' '#!/bin/bash' 'set -euo pipefail' '' \
         '# 关闭 mount 传播' \
         'mount --make-rprivate /' \
         '' \
-        '# 1. 挂载 overlay' \
+        '# 1. root 外暂存区 (host 真实穿透目录快照)' \
+        'stage_dir=$(mktemp -d)' > "$inner"
+
+    # 2. 暂存 root 内穿透目录 (overlay 前, bind 源=host 真实)
+    # 注意: $stage_dir 是内部脚本运行时变量, 这里生成脚本时用 \$ 转义,
+    # 避免被外层 bash 提前展开
+    for d in "${pass_dirs[@]}"; do
+        case "$d" in "$root_dir/"*)
+            local rel="${d#"$root_dir"/}"
+            local stage_d="\$stage_dir/$rel"
+            printf 'mkdir -p "%s" && if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' \
+                "$stage_d" "$d" "$d" "$stage_d" >> "$inner"
+            ;;
+        esac
+    done
+
+    printf '%s
+' '' \
+        '# 3. 挂载 overlay' \
         "mount -t overlay overlay -o lowerdir=\"$root_dir\",upperdir=\"$upper_dir\",workdir=\"$work_dir\" \"$merged_dir\"" \
         '' \
-        '# 2. 用 overlay 替换当前目录' \
+        '# 4. 用 overlay 替换当前目录' \
         "mount --bind \"$merged_dir\" \"$root_dir\"" \
         '' \
-        '# 3. 穿透目录（在 $root_dir 内的需 bind mount 覆盖 overlay）' > "$inner"
+        '# 5. root 内穿透目录: bind 暂存(host 真实) 覆盖 overlay' >> "$inner"
 
+    # 5. bind stage -> root 内穿透目录 (overlay 后, 覆盖回来)
     for d in "${pass_dirs[@]}"; do
-        # 只在穿透目录位于 $root_dir 内部时才需要 bind mount 覆盖 overlay
         case "$d" in "$root_dir/"*)
-            printf 'if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' "$d" "$d" "$d" >> "$inner"
+            local rel="${d#"$root_dir"/}"
+            local stage_d="\$stage_dir/$rel"
+            printf 'if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' "$d" "$stage_d" "$d" >> "$inner"
             ;;
         esac
     done
@@ -222,7 +251,9 @@ cmd_merge() {
     local merge_script; merge_script="$(cd "$(dirname "$0")" && pwd)/lib/merge.py"
     [ ! -f "$merge_script" ] && die "merge script not found: $merge_script"
 
-    if python3 "$merge_script" --lower "$root_dir" --upper "$upper_dir"; then
+    # 锁放在 namespace 目录 ($ns), 使同一 namespace 下所有容器 merge 互斥 (req 4.7.4.1),
+    # 而非仅同容器互斥——因为所有容器的 merge 都写入同一个 host $OVWS_ROOT。
+    if python3 "$merge_script" --lower "$root_dir" --upper "$upper_dir" --lock-dir "$ns"; then
         rm -rf "$container_dir"
         echo "Container '$name' removed after merge."
     else
@@ -234,7 +265,8 @@ cmd_merge() {
 # --- 主入口 ---
 
 main() {
-    [ $# -eq 0 ] && set -- enter
+    # 无参数 = 显示帮助 (不默认进入虚拟环境, 避免误触发有副作用的隔离环境)
+    [ $# -eq 0 ] && { cmd_help; return; }
     local cmd="$1"; shift
     case "$cmd" in
         enter|e)         cmd_enter "$@" ;;

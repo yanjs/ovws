@@ -1,6 +1,7 @@
 #!/bin/bash
-# req 4.7.4: 并发控制 — .lock 文件禁止多 container 同时 merge
-# merge.py 锁路径 = upper 的父目录 (即容器目录) 下 .merge.lock
+# req 4.7.4: 并发控制 — namespace 级 .lock 禁止多 container 同时 merge
+# 锁路径 = namespace 目录 (~/.ovws/<abs>/containers/.merge.lock), 同一 namespace
+# 下所有容器 merge 互斥 (因都写入同一 host $OVWS_ROOT)。
 . "$(dirname "$0")/../lib/harness.sh"
 setup
 
@@ -15,23 +16,26 @@ echo b > b.txt
 exit
 EOF
 )
-cdir1="$(ns_dir "$box")/$n1"
-cdir2="$(ns_dir "$box")/$n2"
+nsd="$(ns_dir "$box")"
 
-# 占住 n1 的锁 (锁在容器目录内)
-echo "fake" > "$cdir1/.merge.lock"
+# 占住 namespace 级锁
+echo "fake" > "$nsd/.merge.lock"
 
-# 4.7.4.2: 锁存在时 merge 报错
+# 4.7.4.2: 锁存在时 merge 报错 (同容器)
 res=$(printf 'y\n' | (cd "$box" && ovws merge "$n1") 2>&1 || true)
 assert_contains "4.7.4.2 锁存在时 merge 报错" "in progress" "$(echo "$res" | tr 'A-Z' 'a-z')"
 
-rm -f "$cdir1/.merge.lock"
+# 4.7.4.1: 同一 namespace 下, 不同容器 merge 也互斥 (锁在 namespace 级)
+res_c=$(printf 'y\n' | (cd "$box" && ovws merge "$n2") 2>&1 || true)
+assert_contains "4.7.4.1 不同容器同时 merge 也被锁拒绝" "in progress" "$(echo "$res_c" | tr 'A-Z' 'a-z')"
+
+rm -f "$nsd/.merge.lock"
 # 4.7.4.3: 释放锁后 merge 可正常执行
 res2=$(printf 'y\n' | (cd "$box" && ovws merge "$n1") 2>&1 || true)
 assert_contains "4.7.4.3 释放锁后 merge 成功" "Merge complete" "$res2"
-# n2 仍可独立 merge (不同容器不同锁)
+# 4.7.4.3: 串行场景下, 前一个释放锁后, 另一容器可继续 merge
 res3=$(printf 'y\n' | (cd "$box" && ovws merge "$n2") 2>&1 || true)
-assert_contains "4.7.4.3 另一容器可独立 merge" "Merge complete" "$res3"
+assert_contains "4.7.4.3 释放锁后另一容器可继续 merge" "Merge complete" "$res3"
 
 summary
 teardown

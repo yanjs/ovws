@@ -5,8 +5,8 @@ setup
 
 box=$(sandbox_dir no-nest)
 auto_container "$box" <<'EOF'
-# 4.5.1: container 内再次 ovws 被拒绝 (OVWS_ROOT 已设置)
-nested=$(ovws 2>&1 | head -1) || true
+# 4.5.1: container 内再次 ovws enter 被拒绝 (OVWS_ROOT 已设置)
+nested=$(ovws enter 2>&1 | head -1) || true
 echo "NEST_RESULT=$nested"
 exit
 EOF
