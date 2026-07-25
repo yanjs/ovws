@@ -54,7 +54,7 @@ _build_sandbox() {
     echo "$TEST_USER:x:$TEST_UID:$TEST_GID::$TEST_HOME:/bin/bash" > "$SANDBOX/etc/passwd"
     echo "$TEST_USER:x:$TEST_GID:" > "$SANDBOX/etc/group"
     cp "$REPO_ROOT/ovws" "$SANDBOX/ovws-bin/ovws"
-    cp "$REPO_ROOT/lib/merge.py" "$SANDBOX/ovws-bin/lib/merge.py"
+    cp "$REPO_ROOT"/lib/*.py "$SANDBOX/ovws-bin/lib/"
     cp "$HARNESS_DIR/harness.sh" "$SANDBOX/run/lib/harness.sh"
     chmod +x "$SANDBOX/ovws-bin/ovws"
 }

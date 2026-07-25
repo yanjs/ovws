@@ -121,82 +121,20 @@ cmd_enter() {
         [ -d "$abs_d" ] && pass_dirs+=("$abs_d")
     done
 
-    # --- 写内部设置脚本 ---
+    # --- 生成 in-namespace 挂载脚本 (Python, 避免 bash 嵌套的 $ 转义) ---
+    local setup_py; setup_py="$(cd "$(dirname "$0")" && pwd)/lib/enter_setup.py"
+    [ ! -f "$setup_py" ] && die "setup script not found: $setup_py"
+
+    # 构造 python 参数数组 (显式 append, 避免 ${arr[@]:+} 引号嵌套陷阱)
+    local py_args=(--root-dir "$root_dir" --upper-dir "$upper_dir"
+                   --work-dir "$work_dir" --merged-dir "$merged_dir")
+    local d
+    for d in "${pass_dirs[@]}"; do
+        py_args+=(--passthrough "$d")
+    done
+
     local inner; inner=$(mktemp "${TMPDIR:-/tmp}/ovws-enter-XXXXXX")
-
-    # 用 printf 逐行写入，避免 heredoc 转义问题
-    #
-    # 挂载序列（在 mount namespace 内）:
-    #   1. make-rprivate /
-    #   2. 暂存 $root_dir 内的穿透目录到 root 外 stage 区
-    #      —— 必须在 overlay 覆盖 $root_dir 之前做: 此时穿透目录路径还是
-    #      host 真实路径, bind 源解析为 host 真实而非 overlay 视图
-    #   3. 挂 overlay 到 merged_dir (lower 跨子挂载仍可见穿透目录内容)
-    #   4. bind merged_dir -> $root_dir (overlay 覆盖 $root 视图)
-    #   5. 把暂存 (host 真实) bind 回 $root_dir 内穿透目录, 覆盖 overlay
-    #      —— 源在 root 外, 解析为 host 真实; 目标被 overlay 覆盖, bind 盖回
-    # root 外的穿透目录无需 bind: namespace 内该路径未被 overlay 覆盖, 本就是 host 真实
-    printf '%s
-' '#!/bin/bash' 'set -euo pipefail' '' \
-        '# 关闭 mount 传播' \
-        'mount --make-rprivate /' \
-        '' \
-        '# 1. root 外暂存区 (host 真实穿透目录快照)' \
-        'stage_dir=$(mktemp -d)' > "$inner"
-
-    # 2. 暂存 root 内穿透目录 (overlay 前, bind 源=host 真实)
-    # 注意: $stage_dir 是内部脚本运行时变量, 这里生成脚本时用 \$ 转义,
-    # 避免被外层 bash 提前展开
-    for d in "${pass_dirs[@]}"; do
-        case "$d" in "$root_dir/"*)
-            local rel="${d#"$root_dir"/}"
-            local stage_d="\$stage_dir/$rel"
-            printf 'mkdir -p "%s" && if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' \
-                "$stage_d" "$d" "$d" "$stage_d" >> "$inner"
-            ;;
-        esac
-    done
-
-    printf '%s
-' '' \
-        '# 3. 挂载 overlay' \
-        "mount -t overlay overlay -o lowerdir=\"$root_dir\",upperdir=\"$upper_dir\",workdir=\"$work_dir\" \"$merged_dir\"" \
-        '' \
-        '# 4. 用 overlay 替换当前目录' \
-        "mount --bind \"$merged_dir\" \"$root_dir\"" \
-        '' \
-        '# 5. root 内穿透目录: bind 暂存(host 真实) 覆盖 overlay' >> "$inner"
-
-    # 5. bind stage -> root 内穿透目录 (overlay 后, 覆盖回来)
-    for d in "${pass_dirs[@]}"; do
-        case "$d" in "$root_dir/"*)
-            local rel="${d#"$root_dir"/}"
-            local stage_d="\$stage_dir/$rel"
-            printf 'if [ -d "%s" ]; then mount --bind "%s" "%s"; fi\n' "$d" "$stage_d" "$d" >> "$inner"
-            ;;
-        esac
-    done
-
-    # 6. 系统目录只读: 对 /etc /usr 等做 bind -o ro (req 4.2.2.3/4/5)
-    #    userns 内不能 remount,ro 整个 /, 但对子目录 bind -o ro 可行。
-    #    必须在 overlay/穿透 bind 之后: 这些系统目录不在 $OVWS_ROOT 下, 不冲突。
-    #    /home 不在此列 — ro /home 会锁死 /home 下的穿透目录挂载点 (如 ~/.ccache)。
-    #    故 4.2.2.1($HOME)/4.2.2.6(other-user) 不由此满足, 取舍见 requirement.md 4.2.2。
-    printf '%s\n' '' '# 6. 系统目录只读 (bind -o ro)' >> "$inner"
-    for sys in /etc /usr /bin /sbin /lib /lib64 /opt; do
-        printf 'mount --bind -o ro "%s" "%s" 2>/dev/null || true\n' "$sys" "$sys" >> "$inner"
-    done
-
-    printf '%s\n' '' \
-        '# 4. 设置环境变量' \
-        "export OVWS_ROOT=$root_dir" \
-        '' \
-        '# 5. 进入目录' \
-        "cd $root_dir" \
-        '' \
-        '# 6. 启动 shell' \
-        'exec bash' >> "$inner"
-
+    python3 "$setup_py" "${py_args[@]}" > "$inner"
     chmod +x "$inner"
     # 若外层已提供 user namespace (OVWS_INNERNS=1, 如测试/CI 沙箱), 复用之,
     # 只拿新的 mount namespace; 否则按原方式自建 userns。
