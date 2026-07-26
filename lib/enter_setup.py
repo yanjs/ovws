@@ -100,8 +100,11 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
     ]
 
     for sys_dir in READONLY_SYS_DIRS:
+        # 存在则必须成功设为只读；不存在则跳过（如无 /lib64 的系统）
         lines.append(
-            f"mount --bind -o ro {q(sys_dir)} {q(sys_dir)} 2>/dev/null || true"
+            f"if [ -d {q(sys_dir)} ]; then "
+            f"mount --bind -o ro {q(sys_dir)} {q(sys_dir)} "
+            f'|| {{ echo "Error: failed to bind-ro {sys_dir}" >&2; exit 1; }}; fi'
         )
 
     lines += [
