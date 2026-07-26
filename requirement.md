@@ -167,6 +167,7 @@
 
 - [ ] 1. `~/.ovws/` 用于存放进入过的 container 的 overlay 数据
 - [ ] 2. 每个 container 的数据彼此独立
+- [ ] 3. `enter` 在 session 结束后清理 host 侧临时文件（inner 脚本、merged 挂载点目录）；不泄漏到 `$TMPDIR`
 
 ### 4.7 合入（merge）
 

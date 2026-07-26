@@ -159,16 +159,19 @@ cmd_enter() {
     local inner; inner=$(mktemp "${TMPDIR:-/tmp}/ovws-enter-XXXXXX")
     python3 "$setup_py" "${py_args[@]}" > "$inner"
     chmod +x "$inner"
+    # 不用 exec：session 结束后回收 host 临时文件 (req 4.6.3)
     # 若外层已提供 user namespace (OVWS_INNERNS=1, 如测试/CI 沙箱), 复用之,
     # 只拿新的 mount namespace; 否则按原方式自建 userns。
-    # 不违反 4.5 (禁止嵌套): 4.5 拒绝的是已在 ovws container 内再 ovws
-    # (OVWS_ROOT 已设); 此分支条件是 OVWS_ROOT 未设但外层有 userns。
+    local rc=0
     if [ "${OVWS_INNERNS:-0}" = "1" ]; then
-        exec unshare --mount bash "$inner"
+        unshare --mount bash "$inner" || rc=$?
     else
-        exec unshare --user --mount --map-root-user bash "$inner"
+        unshare --user --mount --map-root-user bash "$inner" || rc=$?
     fi
     rm -f "$inner"
+    # merged 挂载点目录在 namespace 销毁后应为空
+    rmdir "$merged_dir" 2>/dev/null || rm -rf "$merged_dir" 2>/dev/null || true
+    return "$rc"
 }
 
 # --- 命令: list ---

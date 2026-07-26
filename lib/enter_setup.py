@@ -121,14 +121,22 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
             f'if [ -d {q(d)} ]; then mount --bind "{stage_d}" {q(d)}; fi'
         )
 
-    # 7. 环境变量 + cd + exec — 必须 quote，否则空格/$() 会破坏脚本
+    # 7. 环境变量 + cd + bash（不用 exec，以便退出后清 stage）
     lines += [
         "",
         "# 7. 设置环境变量并进入",
         f"export OVWS_ROOT={q(root_dir)}",
         f"cd {q(root_dir)}",
         "",
-        "exec bash",
+        "bash",
+        "rc=$?",
+        "# 清理 /tmp stage（host 可见的 mktemp 目录）",
+    ]
+    for d, stage_d in staged_pt:
+        lines.append(f'umount "{stage_d}" 2>/dev/null || true')
+    lines += [
+        'rm -rf "$stage_dir" 2>/dev/null || true',
+        "exit \"$rc\"",
     ]
 
     return "\n".join(lines) + "\n"
