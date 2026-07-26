@@ -160,7 +160,7 @@
 
 ### 4.5 禁止嵌套
 
-- [ ] 1. 已经在 container 内（`OVWS_ROOT` 存在）时，再次执行 `ovws` 被拒绝
+- [ ] 1. 已经在 container 内（`OVWS_ROOT` 存在）时，再次执行任何 `ovws` 子命令被拒绝（含 `enter` / `merge` / `rm` / `list`；`help` / `version` 除外）
 - [ ] 2. 通过判断环境变量 `OVWS_ROOT` 是否存在来实现
 
 ### 4.6 overlay 存储

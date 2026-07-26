@@ -87,9 +87,6 @@ cmd_enter() {
         esac
     done
 
-    # 检测嵌套
-    [ -n "${OVWS_ROOT:-}" ] && die "Already inside ovws (OVWS_ROOT=$OVWS_ROOT)"
-
     local root_dir
     root_dir=$(abs_path "$PWD") || die "Cannot access current directory"
     [ "$root_dir" = "/" ] && die "Refused: cannot enter from /"
@@ -246,12 +243,17 @@ main() {
     [ $# -eq 0 ] && { cmd_help; return; }
     local cmd="$1"; shift
     case "$cmd" in
-        enter|e)         cmd_enter "$@" ;;
-        list|ls|l)       cmd_list "$@" ;;
-        merge|m)         cmd_merge "$@" ;;
-        rm|remove|r)     cmd_rm "$@" ;;
         help|--help|-h)  cmd_help "$@" ;;
         version|--version|-v) cmd_version "$@" ;;
+        enter|e|list|ls|l|merge|m|rm|remove|r)
+            # req 4.5: container 内禁止再跑有副作用/易误用的子命令
+            [ -n "${OVWS_ROOT:-}" ] && die "Already inside ovws (OVWS_ROOT=$OVWS_ROOT)"
+            case "$cmd" in
+                enter|e)         cmd_enter "$@" ;;
+                list|ls|l)       cmd_list "$@" ;;
+                merge|m)         cmd_merge "$@" ;;
+                rm|remove|r)     cmd_rm "$@" ;;
+            esac ;;
         *) die "Unknown command: $cmd. Use '$OVWS help' for usage." ;;
     esac
 }
