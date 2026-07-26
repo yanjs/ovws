@@ -20,6 +20,17 @@ validate_container_name() {
     esac
 }
 
+# session flock 仍被持有则视为运行中 (req 3.5.4)
+container_is_running() {
+    local lock="$1/running.lock"
+    [ -e "$lock" ] || return 1
+    # 能非阻塞拿到锁 => 无人持有 => 未运行
+    if flock -n "$lock" true 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
 usage() {
     cat <<EOF
 Usage: $OVWS <command> [args]
@@ -193,8 +204,7 @@ cmd_rm() {
     local container_dir="$ns/$name"
     [ ! -d "$container_dir" ] && die "Container '$name' not found"
 
-    local upper_dir="$container_dir/upper"
-    grep -qF "$upper_dir" /proc/mounts 2>/dev/null && die "Cannot remove running container '$name'"
+    container_is_running "$container_dir" && die "Cannot remove running container '$name'"
 
     rm -rf "$container_dir"
     echo "Container '$name' removed."
@@ -209,6 +219,8 @@ cmd_merge() {
     local ns; ns=$(ns_path)
     local container_dir="$ns/$name"
     [ ! -d "$container_dir" ] && die "Container '$name' not found"
+
+    container_is_running "$container_dir" && die "Cannot merge running container '$name'"
 
     local root_dir; root_dir=$(abs_path "$PWD")
     local upper_dir="$container_dir/upper"

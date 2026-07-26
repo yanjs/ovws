@@ -10,6 +10,7 @@
 """
 
 import argparse
+import os
 import shlex
 import sys
 
@@ -39,13 +40,14 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
     """生成 in-namespace bash 脚本。
 
     挂载序列 (顺序敏感):
-      1. make-rprivate /
-      2. 暂存会被 overlay/只读 bind 覆盖的穿透目录到 /tmp stage
-      3. 挂 overlay 到 merged_dir
-      4. host 目录 bind -o ro
-      5. bind merged_dir -> root_dir (overlay 覆盖只读 host 视图)
-      6. bind stage (host 真实) -> 穿透目录 (恢复显式可写例外)
-      7. 设 OVWS_ROOT, cd, exec bash
+      1. flock session lock (跨 namespace 标记运行中)
+      2. make-rprivate /
+      3. 暂存会被 overlay/只读 bind 覆盖的穿透目录到 /tmp stage
+      4. 挂 overlay 到 merged_dir
+      5. host 目录 bind -o ro
+      6. bind merged_dir -> root_dir (overlay 覆盖只读 host 视图)
+      7. bind stage (host 真实) -> 穿透目录 (恢复显式可写例外)
+      8. 设 OVWS_ROOT, cd, exec bash (继承 flock fd)
 
     /tmp 等未被覆盖的穿透目录保持原 mount，避免把 /tmp bind 到自身内部。
     """
@@ -59,11 +61,16 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
     ]
     # stage 路径用字面 $stage_dir，运行时展开；序号无用户输入
     staged_pt = [(d, f"$stage_dir/{i}") for i, d in enumerate(covered_pt)]
+    session_lock = os.path.join(os.path.dirname(upper_dir), "running.lock")
 
     q = shlex.quote
     lines = [
         "#!/bin/bash",
         "set -euo pipefail",
+        "",
+        "# 0. session 锁: 持有期间 container 视为 running (req 3.5.4)",
+        f"exec 9>{q(session_lock)}",
+        'flock -n 9 || { echo "Error: container already running" >&2; exit 1; }',
         "",
         "# 关闭 mount 传播",
         "mount --make-rprivate /",

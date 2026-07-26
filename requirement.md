@@ -68,7 +68,8 @@
 - [ ] 1. 删除指定容器的 overlay 数据
 - [ ] 2. 删除后 `ovws list` 不再显示该容器
 - [ ] 3. 容器名称不存在时报错
-- [ ] 4. 不能删除当前正在运行的容器（通过检查 `/proc/mounts` 中该容器的 upper 目录是否有 overlay 挂载来判断）
+- [ ] 4. 不能删除当前正在运行的容器（容器目录下 `running.lock` 被 session `flock` 持有则视为运行中；避免依赖 host `/proc/mounts`，因其看不到其他 mount namespace）
+- [ ] 5. 不能 merge 当前正在运行的容器（与 3.5.4 相同判定）
 
 ### 3.6 `ovws help` / `ovws --help`
 
