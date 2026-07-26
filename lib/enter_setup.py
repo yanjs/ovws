@@ -10,12 +10,26 @@
 """
 
 import argparse
-import os
+import shlex
 import sys
 
 # 需只读 bind 的 host 目录 (req 4.2.2.1/3/4/6)
 # 穿透目录会先暂存，再在只读 bind 之后重新挂载为可写。
 READONLY_SYS_DIRS = ("/home", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
+
+# overlay -o 用冒号/逗号分隔选项；路径中出现则拒绝，而非做复杂转义
+UNSAFE_PATH_CHARS = (":", ",", "\n", "\r", "\0")
+
+
+def validate_path(label, path):
+    if not path.startswith("/"):
+        print(f"Error: {label} must be absolute path: {path}", file=sys.stderr)
+        sys.exit(1)
+    for ch in UNSAFE_PATH_CHARS:
+        if ch in path:
+            print(f"Error: Refused: {label} contains unsafe character {ch!r}: {path}",
+                  file=sys.stderr)
+            sys.exit(1)
 
 
 def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
@@ -40,8 +54,10 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
         if is_under(d, root_dir)
         or any(is_under(d, sys_dir) for sys_dir in READONLY_SYS_DIRS)
     ]
+    # stage 路径用字面 $stage_dir，运行时展开；序号无用户输入
     staged_pt = [(d, f"$stage_dir/{i}") for i, d in enumerate(covered_pt)]
 
+    q = shlex.quote
     lines = [
         "#!/bin/bash",
         "set -euo pipefail",
@@ -55,37 +71,49 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
 
     # 2. 在任何只读 bind 之前暂存会被覆盖的穿透目录
     for d, stage_d in staged_pt:
-        lines.append(f'mkdir -p "{stage_d}" && if [ -d "{d}" ]; then mount --bind "{d}" "{stage_d}"; fi')
+        # stage_d 含 $stage_dir 字面量，不能整体 shlex.quote；目录本身用 quote
+        lines.append(
+            f'mkdir -p "{stage_d}" && '
+            f'if [ -d {q(d)} ]; then mount --bind {q(d)} "{stage_d}"; fi'
+        )
 
     lines += [
         "",
         "# 3. 挂载 overlay",
-        f'mount -t overlay overlay -o lowerdir="{root_dir}",upperdir="{upper_dir}",workdir="{work_dir}" "{merged_dir}"',
+        (
+            "mount -t overlay overlay "
+            f"-o lowerdir={q(root_dir)},upperdir={q(upper_dir)},workdir={q(work_dir)} "
+            f"{q(merged_dir)}"
+        ),
         "",
         "# 4. host 目录只读 (显式穿透目录稍后恢复为可写)",
     ]
 
     for sys_dir in READONLY_SYS_DIRS:
-        lines.append(f'mount --bind -o ro "{sys_dir}" "{sys_dir}" 2>/dev/null || true')
+        lines.append(
+            f"mount --bind -o ro {q(sys_dir)} {q(sys_dir)} 2>/dev/null || true"
+        )
 
     lines += [
         "",
         "# 5. 用 overlay 替换当前目录",
-        f'mount --bind "{merged_dir}" "{root_dir}"',
+        f"mount --bind {q(merged_dir)} {q(root_dir)}",
         "",
         "# 6. bind 暂存(host 真实) -> 穿透目录",
     ]
 
     # 6. 在只读 host 视图和 overlay 之后恢复显式可写穿透目录
     for d, stage_d in staged_pt:
-        lines.append(f'if [ -d "{d}" ]; then mount --bind "{stage_d}" "{d}"; fi')
+        lines.append(
+            f'if [ -d {q(d)} ]; then mount --bind "{stage_d}" {q(d)}; fi'
+        )
 
-    # 7. 环境变量 + cd + exec
+    # 7. 环境变量 + cd + exec — 必须 quote，否则空格/$() 会破坏脚本
     lines += [
         "",
         "# 7. 设置环境变量并进入",
-        f"export OVWS_ROOT={root_dir}",
-        f"cd {root_dir}",
+        f"export OVWS_ROOT={q(root_dir)}",
+        f"cd {q(root_dir)}",
         "",
         "exec bash",
     ]
@@ -104,12 +132,11 @@ def main():
                         help="穿透目录 (已过滤为存在的绝对路径, 可重复)")
     args = parser.parse_args()
 
-    # 参数校验: 路径须为绝对
     for label, p in (("root-dir", args.root_dir), ("upper-dir", args.upper_dir),
                      ("work-dir", args.work_dir), ("merged-dir", args.merged_dir)):
-        if not p.startswith("/"):
-            print(f"Error: {label} must be absolute path: {p}", file=sys.stderr)
-            sys.exit(1)
+        validate_path(label, p)
+    for p in args.passthrough:
+        validate_path("passthrough", p)
 
     script = generate_script(
         root_dir=args.root_dir,

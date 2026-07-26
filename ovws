@@ -82,6 +82,10 @@ cmd_enter() {
     local root_dir
     root_dir=$(abs_path "$PWD") || die "Cannot access current directory"
     [ "$root_dir" = "/" ] && die "Refused: cannot enter from /"
+    # overlay -o 用 :/, 分隔；路径含此类字符时拒绝而非复杂转义 (req 5.3.3)
+    case "$root_dir" in
+        *:*|*,*|$'*\n'*) die "Refused: path contains unsafe character: $root_dir" ;;
+    esac
 
     # 拒绝穿透目录
     local default_passthrough=("$HOME/.ccache" "/tmp")
