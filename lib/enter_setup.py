@@ -47,9 +47,10 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
       5. host 目录 bind -o ro
       6. bind merged_dir -> root_dir (overlay 覆盖只读 host 视图)
       7. bind stage (host 真实) -> 穿透目录 (恢复显式可写例外)
-      8. 设 OVWS_ROOT, cd, exec bash (继承 flock fd)
+      8. 设 OVWS_ROOT, cd, bash（继承 flock fd）
 
     /tmp 等未被覆盖的穿透目录保持原 mount，避免把 /tmp bind 到自身内部。
+    created/root 元数据由 host 侧 ovws 写入（/home 只读 bind 后容器内不可写 ~/.ovws）。
     """
     def is_under(path, parent):
         return path == parent or path.startswith(parent.rstrip("/") + "/")
@@ -121,7 +122,7 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
             f'if [ -d {q(d)} ]; then mount --bind "{stage_d}" {q(d)}; fi'
         )
 
-    # 7. 环境变量 + cd + bash（不用 exec，以便退出后清 stage）
+    # 7. 环境变量 + bash（不用 exec，以便退出后清 stage）
     lines += [
         "",
         "# 7. 设置环境变量并进入",

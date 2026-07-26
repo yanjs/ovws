@@ -7,7 +7,8 @@ O_DATA_HOME="${HOME}/.ovws"
 
 # --- 辅助函数 ---
 
-abs_path() { cd "$1" 2>/dev/null && pwd; }
+# 物理路径，避免 symlink 分裂 namespace
+abs_path() { cd "$1" 2>/dev/null && pwd -P; }
 
 die() { echo "Error: $*" >&2; exit 1; }
 
@@ -18,6 +19,14 @@ validate_container_name() {
         ""|.|..|*/*|*\\*)
             die "Invalid container name: $name" ;;
     esac
+}
+
+# req 5.3.4: 拒绝经 symlink 到达的 cwd，避免 namespace 与真实路径不一致
+require_physical_cwd() {
+    local logical physical
+    logical=$(pwd -L 2>/dev/null) || die "Cannot access current directory"
+    physical=$(pwd -P 2>/dev/null) || die "Cannot access current directory"
+    [ "$logical" = "$physical" ] || die "Refused: cwd involves symlinks ($logical -> $physical); cd to the real path"
 }
 
 # session flock 仍被持有则视为运行中 (req 3.5.4)
@@ -102,12 +111,14 @@ cmd_enter() {
         [ "$abs_d" = "$root_dir" ] && die "Refused: current dir is a passthrough dir: $d"
     done
 
-    # 检测 sub-mount (用 here-string 而非进程替换, 避免 /dev/fd 依赖)
+    # 检测 sub-mount：含子路径或恰好挂在 root 本身 (req 5.1.1)
     local has_submount=false
     local mounts_list
     mounts_list=$(findmnt -n --raw -o TARGET 2>/dev/null || true)
     while IFS= read -r m; do
-        case "$m" in "$root_dir/"*) has_submount=true; break ;; esac
+        case "$m" in
+            "$root_dir"|"$root_dir/"*) has_submount=true; break ;;
+        esac
     done <<< "$mounts_list"
     $has_submount && die "Refused: $root_dir contains mount points, unsupported"
 
@@ -126,9 +137,13 @@ cmd_enter() {
 
     local upper_dir="$container_dir/upper"
     local work_dir="$container_dir/work"
-    mkdir -p "$upper_dir" "$work_dir"
-
     local created_file="$container_dir/created"
+    local root_file="$container_dir/root"
+    local is_new=0
+    [ ! -f "$created_file" ] && is_new=1
+    mkdir -p "$upper_dir" "$work_dir"
+    # 元数据必须在 host 侧写入：container 内 /home 为只读 bind
+    printf '%s\n' "$root_dir" > "$root_file"
     [ ! -f "$created_file" ] && date +%s > "$created_file"
 
     local merged_dir; merged_dir=$(mktemp -d)
@@ -171,6 +186,10 @@ cmd_enter() {
     rm -f "$inner"
     # merged 挂载点目录在 namespace 销毁后应为空
     rmdir "$merged_dir" 2>/dev/null || rm -rf "$merged_dir" 2>/dev/null || true
+    # enter 失败且为新建：删除半成品，避免幽灵容器 (req 5.5.1)
+    if [ "$rc" -ne 0 ] && [ "$is_new" -eq 1 ]; then
+        rm -rf "$container_dir"
+    fi
     return "$rc"
 }
 
@@ -180,18 +199,28 @@ cmd_list() {
     local ns; ns=$(ns_path)
     [ ! -d "$ns" ] && return
 
+    local tmp dir name f epoch t
+    tmp=$(mktemp)
     for dir in "$ns"/*/; do
         [ -d "$dir" ] || continue
-        local name; name=$(basename "$dir")
-        local f="$dir/created"
-        local t=""
-        if [ -f "$f" ]; then
-            t=$(date -d "@$(cat "$f")" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "unknown")
-        else
-            t="unknown"
+        f="$dir/created"
+        # 无 created = 未成功 enter 的半成品，不展示
+        [ -f "$f" ] || continue
+        name=$(basename "$dir")
+        epoch=$(tr -d '[:space:]' < "$f" 2>/dev/null || echo "0")
+        t="unknown"
+        if [ -n "$epoch" ] && [ "$epoch" != "0" ]; then
+            t=$(date -d "@$epoch" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+                || date -r "$epoch" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+                || echo "$epoch")
         fi
-        printf "%-30s %s\n" "$name" "$t"
+        printf '%s\t%-30s %s\n' "$epoch" "$name" "$t" >> "$tmp"
     done
+    # 按创建时间排序
+    LC_ALL=C sort -n "$tmp" | while IFS= read -r line; do
+        printf '%s\n' "${line#*$'\t'}"
+    done
+    rm -f "$tmp"
 }
 
 # --- 命令: rm ---
@@ -227,11 +256,19 @@ cmd_merge() {
     validate_container_name "$name"
     local ns; ns=$(ns_path)
     local container_dir="$ns/$name"
-    [ ! -d "$container_dir" ] && die "Container '$name' not found"
+    local root_dir; root_dir=$(abs_path "$PWD")
+    # namespace 由 cwd 决定：必须在 enter 时的目录执行 merge
+    [ ! -d "$container_dir" ] \
+        && die "Container '$name' not found (run merge from the enter root directory)"
 
     container_is_running "$container_dir" && die "Cannot merge running container '$name'"
 
-    local root_dir; root_dir=$(abs_path "$PWD")
+    local root_file="$container_dir/root"
+    [ -f "$root_file" ] || die "Container '$name' is incomplete (missing root metadata)"
+    local stored_root; stored_root=$(tr -d '[:space:]' < "$root_file")
+    [ "$root_dir" = "$stored_root" ] \
+        || die "Refused: merge must run from enter root ($stored_root), not $root_dir"
+
     local upper_dir="$container_dir/upper"
 
     local merge_script; merge_script="$(cd "$(dirname "$0")" && pwd)/lib/merge.py"
@@ -269,6 +306,7 @@ main() {
         enter|e|list|ls|l|merge|m|rm|remove|r)
             # req 4.5: container 内禁止再跑有副作用/易误用的子命令
             [ -n "${OVWS_ROOT:-}" ] && die "Already inside ovws (OVWS_ROOT=$OVWS_ROOT)"
+            require_physical_cwd
             case "$cmd" in
                 enter|e)         cmd_enter "$@" ;;
                 list|ls|l)       cmd_list "$@" ;;

@@ -18,7 +18,9 @@ PY
 )
 
 assert_contains "4.2.2 存在目录 bind-ro 失败则 exit" "failed to bind-ro" "$gen"
-assert_not_contains "4.2.2 不再对 /etc 使用 || true" "2>/dev/null || true" "$gen"
+# 只检查 bind-ro 行，不把 stage umount 的 || true 算进去
+ro_lines=$(printf '%s\n' "$gen" | grep 'mount --bind -o ro' || true)
+assert_not_contains "4.2.2 bind-ro 不再 || true" "|| true" "$ro_lines"
 assert_contains "4.2.2 仅当目录存在时 bind" "if [ -d /etc ]" "$gen"
 
 # 功能回归：正常 enter 后 /etc 仍只读

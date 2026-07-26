@@ -218,7 +218,7 @@ container 继承 host 的 `/dev`（不对 `/dev` 做 overlay 或整目录只读 
 
 ### 5.1 `$OVWS_ROOT` 下包含 mount 点
 
-- [ ] 1. `$OVWS_ROOT` 下包含 mount 点时，拒绝进入并提示 `$OVWS_ROOT contains mount points, unsupported`
+- [ ] 1. `$OVWS_ROOT` 下包含 mount 点（含 **恰好挂在 `$OVWS_ROOT` 本身**）时，拒绝进入并提示 `$OVWS_ROOT contains mount points, unsupported`
 
 ### 5.2 符号链接
 
@@ -231,6 +231,12 @@ container 继承 host 的 `/dev`（不对 `/dev` 做 overlay 或整目录只读 
 - [ ] 1. 当前目录 `./` 本身是穿透目录（如 `/tmp`）时，拒绝进入虚拟环境
 - [ ] 2. 当前目录是 `/` 时，拒绝进入（因包含 `/proc` `/sys` `/dev`）
 - [ ] 3. 路径含 overlay 不安全字符（`:` / `,` / 换行）时拒绝进入；其余路径在生成脚本中安全引用（含空格），不得被 shell 二次展开
+- [ ] 4. 当前工作目录路径含符号链接（`pwd -L` ≠ `pwd -P`）时拒绝 enter/list/merge/rm，要求先 `cd` 到真实路径（避免 namespace 分裂）
+
+### 5.5 容器元数据与 merge 路径
+
+- [ ] 1. host 侧写入 `created`（时间戳）与 `root`（进入时的绝对路径）；`list` 只展示有 `created` 的容器；**新建** enter 失败则删除半成品目录
+- [ ] 2. `ovws merge` 必须在与 `root` 文件相同的目录执行，否则拒绝（禁止从子目录误 merge）
 
 ### 5.4 可写性判定
 
