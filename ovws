@@ -48,7 +48,7 @@ Commands:
   enter [name] [--passthrough DIR]...
                    Enter a virtual environment (default: auto-generated name)
   list             List all containers in current namespace
-  merge <name>     Merge container changes into host
+  merge [-y] <name> Merge container changes into host
   rm <name>        Delete container data
   help             Show this help
   version          Show version
