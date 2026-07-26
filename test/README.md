@@ -45,12 +45,23 @@ overlayfs。因此该环境适合功能测试，不用于证明容器逃逸等�
 使用 rootless Podman 时，还需先为当前用户配置 `/etc/subuid` 和
 `/etc/subgid`；helper 会在构建前检查。
 
+Podman helper 会依次运行两层测试：
+
+1. `runner.sh`：mapped-root chroot 沙箱，验证 overlay、merge 和隔离行为。
+2. `runner-user.sh`：以真实非 root `tester` 进程验证普通权限位、非 root
+   命令、`/` 写保护；mount fixture 由容器 root 创建后再降权验证。
+
+第二层覆盖第一层因 mapped-root 限制而 SKIP 的 7 项边界断言。
+
 ## 结构
 
 ```
 test/
 ├── lib/harness.sh          # 共享原语: setup/teardown, auto_container, assert_*, xfail
 ├── runner.sh                # 收集并跑所有 t_*.sh
+├── runner-user.sh           # Podman 内真实非 root 权限/边界测试
+├── podman.sh                # 可选 Podman 两层测试入口
+├── Containerfile.podman     # 可选测试 image
 ├── 1-naming/                # req 1   命名
 ├── 2-namespace/             # req 2   名称空间
 ├── 3-commands/              # req 3   命令接口

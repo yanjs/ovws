@@ -83,7 +83,14 @@ if $run; then
     [ "$#" -eq 1 ] && test_args+=("$1")
     podman "${podman_args[@]}" "$IMAGE" bash -c '
         chown tester:tester "$HOME"
-        exec setpriv --reuid=tester --regid=tester --init-groups \
-            bash test/runner.sh "$@"
+        sandbox_rc=0
+        setpriv --reuid=tester --regid=tester --init-groups \
+            bash test/runner.sh "$@" || sandbox_rc=$?
+
+        user_rc=0
+        OVWS_PODMAN_USER_TESTS=1 OVWS_TEST_USER=tester \
+            bash test/runner-user.sh "$@" || user_rc=$?
+
+        [ "$sandbox_rc" -eq 0 ] && [ "$user_rc" -eq 0 ]
     ' bash "${test_args[@]}"
 fi
