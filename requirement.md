@@ -257,4 +257,4 @@ container 继承 host 的 `/dev`（不对 `/dev` 做 overlay 或整目录只读 
 
 - [ ] 1. 可依赖 overlayfs 实现文件系统隔离
 - [ ] 2. 可依赖 `unshare --user --mount` 实现无需 root 的 mount namespace
-- [ ] 3. 可依赖 `rsync` 实现合入操作
+- [ ] 3. 可依赖 `python3` 实现 merge；`rsync` 仅用于安装脚本拷贝，非合入路径

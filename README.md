@@ -107,13 +107,13 @@ ovws rm <name>
 
 列出当前名称空间下的所有容器。
 
-### `ovws merge <name>`
+### `ovws merge [-y|--yes] <name>`
 
-将指定容器的 overlay 合入 host，合入后自动删除该容器。
+将指定容器的 overlay 合入 host。必须在 **enter 时的同一目录** 执行。
 
-- 只涉及新增文件时自动合入
-- 涉及覆盖或删除时，列出变更清单，用户确认后执行
-- merge 完成后自动执行 `ovws rm`，无需手动清理
+- 合入前列出变更（新增 / 覆盖 / 删除），默认需确认；`-y` 跳过确认
+- 无变更时不删除容器；成功应用变更后自动删除该容器
+- 文件↔目录类型冲突时拒绝合入（不做复杂替换）
 
 ### `ovws rm <name>`
 
@@ -180,25 +180,29 @@ container（lower + upper 合并视图）
 
 - `unshare --user --mount`：无需 root 创建 mount namespace
 - `overlayfs`：文件系统级隔离，只记录变更
-- `rsync`：合入时同步文件
+- `python3`：enter 挂载脚本生成与 merge 合入
+- `rsync`：仅 `install.sh` 安装拷贝用（合入不依赖 rsync）
 
 ## 项目结构
 
 ```
 ovws/
-├── ovws              ← bash 主脚本（入口、路由、enter/exit/list/rm）
+├── ovws                 ← bash 主脚本（入口、路由、enter/list/merge/rm）
 ├── lib/
-│   └── merge.py      ← Python：merge 变更检测（diff、whiteout、分组）
-└── requirement.md    ← 详细需求与测试点
+│   ├── enter_setup.py   ← 生成 enter 内 mount 脚本
+│   └── merge.py         ← merge 变更检测与应用
+└── requirement.md       ← 详细需求与测试点
 ```
 
 运行时（不在仓库中）：
 
 ```
-~/.ovws/<namespace>/containers/<name>/
+~/.ovws/<绝对路径>/containers/<name>/
 ├── upper/            ← overlay upper 层
 ├── work/             ← overlay work 层
-└── meta.json         ← 容器元数据
+├── created           ← 创建时间（epoch）
+├── root              ← enter 时的 $OVWS_ROOT
+└── running.lock      ← session flock（运行中）
 ```
 
 ## 开发计划
