@@ -115,8 +115,9 @@
 - [ ] 4. container 内不能在 `/usr` 下新建/修改/删除文件
 - [ ] 5. container 内不能在 `/` 下新建/修改/删除文件
 - [ ] 6. container 内不能在 `/home/other-user/` 下写入（不属于 `$OVWS_ROOT`）
+- [ ] 7. container 内不能在 `/var` 下写入（含 `/var/tmp`；不属于穿透目录时）
 
-实现方案：进入新 mount namespace 后，先把会被 overlay 或只读 bind 覆盖的穿透目录 bind 到 `/tmp` 暂存，再对 host 目录（`/home`、`/etc`、`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`、`/opt`）逐一 `mount --bind -o ro` 设为只读（user namespace 内无法 `remount,ro` 整个 `/`）。随后将 `$OVWS_ROOT` overlay 和暂存的穿透目录 bind 回原路径，作为明确的可写例外；`/tmp` 等未被覆盖的穿透目录保持原 mount。
+实现方案：进入新 mount namespace 后，先把会被 overlay 或只读 bind 覆盖的穿透目录 bind 到 `/tmp` 暂存，再对 host 目录（`/home`、`/etc`、`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`、`/opt`、`/var`、`/srv`、`/mnt`、`/media`、`/root`）逐一 `mount --bind -o ro` 设为只读（user namespace 内无法 `remount,ro` 整个 `/`）。随后将 `$OVWS_ROOT` overlay 和暂存的穿透目录 bind 回原路径，作为明确的可写例外；`/tmp` 等未被覆盖的穿透目录保持原 mount。
 
 ### 4.3 写入隔离
 

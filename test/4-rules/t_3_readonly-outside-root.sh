@@ -10,12 +10,16 @@ echo "host" > "$probe"
 
 container_home_probe=$(printf 'echo leak >> "%s" 2>/dev/null && echo "[MARK_HOME=ok_bug]" || echo "[MARK_HOME=denied]"\n' "$probe")
 
+var_probe="/var/tmp/ovws-var-probe-$$"
+rm -f "$var_probe"
+
 auto_container "$box" <<EOF
 echo x > /should-not-root 2>/dev/null && echo "[MARK_ROOT=ok_bug]" || echo "[MARK_ROOT=denied]"
 echo x >> /etc/ovws-probe 2>/dev/null && echo "[MARK_ETC=ok_bug]" || echo "[MARK_ETC=denied]"
 echo x >> /usr/ovws-probe 2>/dev/null && echo "[MARK_USR=ok_bug]" || echo "[MARK_USR=denied]"
 $container_home_probe
 echo x >> /home/ovws-nobody 2>/dev/null && echo "[MARK_OTHERHOME=ok_bug]" || echo "[MARK_OTHERHOME=denied]"
+echo leaked > "$var_probe" 2>/dev/null && echo "[MARK_VAR=ok_bug]" || echo "[MARK_VAR=denied]"
 exit
 EOF
 out=$(capture)
@@ -39,7 +43,11 @@ assert_eq "4.2.2.1 host 探针内容不变" "host" "$host_after"
 # 4.2.2.6: /home/other-user 不可写
 assert_contains "4.2.2.6 /home/other-user 不可写" "[MARK_OTHERHOME=denied]" "$out"
 
-rm -f "$probe" /should-not-root 2>/dev/null
+# 4.2.2.7: /var (含 /var/tmp) 只读，不得泄漏到 host
+assert_contains "4.2.2.7 /var/tmp 只读" "[MARK_VAR=denied]" "$out"
+assert_not_exist "4.2.2.7 host /var/tmp 无泄漏" "$var_probe"
+
+rm -f "$probe" "$var_probe" /should-not-root 2>/dev/null
 
 summary
 teardown

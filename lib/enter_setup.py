@@ -15,7 +15,10 @@ import sys
 
 # 需只读 bind 的 host 目录 (req 4.2.2.1/3/4/6)
 # 穿透目录会先暂存，再在只读 bind 之后重新挂载为可写。
-READONLY_SYS_DIRS = ("/home", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
+READONLY_SYS_DIRS = (
+    "/home", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt",
+    "/var", "/srv", "/mnt", "/media", "/root",
+)
 
 # overlay -o 用冒号/逗号分隔选项；路径中出现则拒绝，而非做复杂转义
 UNSAFE_PATH_CHARS = (":", ",", "\n", "\r", "\0")
