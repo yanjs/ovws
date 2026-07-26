@@ -213,8 +213,17 @@ cmd_rm() {
 # --- 命令: merge ---
 
 cmd_merge() {
-    [ $# -eq 0 ] && die "Usage: $OVWS merge <name>"
-    local name="$1"
+    local name="" yes=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -y|--yes) yes=true; shift ;;
+            -*) die "Unknown option: $1" ;;
+            *)
+                [ -n "$name" ] && die "Multiple names provided: $name, $1"
+                name="$1"; shift ;;
+        esac
+    done
+    [ -z "$name" ] && die "Usage: $OVWS merge [-y|--yes] <name>"
     validate_container_name "$name"
     local ns; ns=$(ns_path)
     local container_dir="$ns/$name"
@@ -228,11 +237,20 @@ cmd_merge() {
     local merge_script; merge_script="$(cd "$(dirname "$0")" && pwd)/lib/merge.py"
     [ ! -f "$merge_script" ] && die "merge script not found: $merge_script"
 
-    # 锁放在 namespace 目录 ($ns), 使同一 namespace 下所有容器 merge 互斥 (req 4.7.4.1),
-    # 而非仅同容器互斥——因为所有容器的 merge 都写入同一个 host $OVWS_ROOT。
-    if python3 "$merge_script" --lower "$root_dir" --upper "$upper_dir" --lock-dir "$ns"; then
+    local py_args=(--lower "$root_dir" --upper "$upper_dir" --lock-dir "$ns")
+    $yes && py_args+=(--yes)
+
+    # 锁放在 namespace 目录 ($ns), 使同一 namespace 下所有容器 merge 互斥 (req 4.7.4.1)
+    set +e
+    python3 "$merge_script" "${py_args[@]}"
+    local rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
         rm -rf "$container_dir"
         echo "Container '$name' removed after merge."
+    elif [ "$rc" -eq 2 ]; then
+        # Nothing to merge — 保留容器 (req 4.7.5.3)
+        :
     else
         echo "Merge failed, container data preserved."
         exit 1

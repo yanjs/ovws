@@ -2,6 +2,7 @@
 """merge.py — ovws merge helper: diff upper vs lower, list changes, apply on confirm."""
 
 import argparse
+import fcntl
 import os
 import shutil
 import stat
@@ -206,31 +207,36 @@ def apply_merge(lower_root: str, upper_root: str, files_to_copy, files_to_delete
                 os.remove(path)
 
 
-# ─── Lock ─────────────────────────────────────────────────────
+# ─── Lock (flock: auto-released on process exit; no stale O_EXCL files) ──
 
-LOCK_FILE_PATH = None
+LOCK_FD = None
 
 
 def acquire_lock(lock_path: str) -> bool:
-    """Try to acquire an exclusive lock. Return True if acquired."""
-    global LOCK_FILE_PATH
+    """Try to acquire an exclusive flock. Return True if acquired."""
+    global LOCK_FD
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         os.close(fd)
-        LOCK_FILE_PATH = lock_path
-        return True
-    except FileExistsError:
         return False
+    LOCK_FD = fd
+    return True
 
 
 def release_lock():
-    global LOCK_FILE_PATH
-    if LOCK_FILE_PATH and os.path.exists(LOCK_FILE_PATH):
+    global LOCK_FD
+    if LOCK_FD is not None:
         try:
-            os.remove(LOCK_FILE_PATH)
+            fcntl.flock(LOCK_FD, fcntl.LOCK_UN)
         except OSError:
             pass
-        LOCK_FILE_PATH = None
+        try:
+            os.close(LOCK_FD)
+        except OSError:
+            pass
+        LOCK_FD = None
 
 
 # ─── Main ─────────────────────────────────────────────────────
@@ -286,7 +292,8 @@ def main():
 
         if total == 0:
             print("Nothing to merge.")
-            sys.exit(0)
+            # 与成功合入区分：调用方不应删除容器 (req 4.7.5.3)
+            sys.exit(2)
 
         # Confirm
         if not args.yes:

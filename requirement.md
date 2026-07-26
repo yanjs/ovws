@@ -62,6 +62,7 @@
 
 - [ ] 1. 将指定容器的 overlay 合入 host 对应路径
 - [ ] 2. 容器名称不存在时报错
+- [ ] 3. 支持 `-y` / `--yes` 跳过确认（非交互）
 
 ### 3.5 `ovws rm <name>`
 
@@ -191,14 +192,15 @@ whiteout（overlayfs 中标记删除的字符设备）在遍历 upper 层时自�
 
 #### 4.7.4 并发控制
 
-- [ ] 1. 使用 `.lock` 文件禁止多 container 同时 merge
-- [ ] 2. 第一个 merge 未完成时，第二个 merge 等待或报错
+- [ ] 1. 使用 namespace 级 `.merge.lock` + `flock` 禁止多 container 同时 merge（进程异常退出后锁自动释放，无陈旧锁）
+- [ ] 2. 第一个 merge 未完成时，第二个 merge 报错
 - [ ] 3. merge 完成后释放锁，后续 merge 可正常执行
 
 #### 4.7.5 自动清理
 
-- [ ] 1. merge 成功后，自动删除该容器的 overlay 数据（等价于自动执行 `ovws rm`）
+- [ ] 1. merge 成功应用变更后，自动删除该容器的 overlay 数据（等价于自动执行 `ovws rm`）
 - [ ] 2. merge 失败时保留 overlay 数据，不自动删除
+- [ ] 3. 无变更（Nothing to merge）时**不删除**容器
 
 ### 4.8 必要设备节点
 
