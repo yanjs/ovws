@@ -23,6 +23,28 @@ bash test/runner.sh --list
 每个测试文件输出 `✓`/`✗`/`~`/`!`/`-` 行，末尾一行汇总
 `[pass=N fail=N xfail=N xpass=N skip=N]`，退出码 = fail 数。
 
+### 可选 Podman 环境
+
+Podman 不是 ovws 的运行依赖。若 host 项目位于 NTFS/FUSE，或希望使用一次性
+测试环境，可用 helper 在 Debian slim image 中构建依赖，并把测试 sandbox
+放在原生 Linux tmpfs：
+
+```bash
+# 构建 image 并跑全部测试
+bash test/podman.sh
+
+# 只跑文件名匹配 merge-basic 的测试
+bash test/podman.sh --no-build merge-basic
+
+# 仅构建 image
+bash test/podman.sh --build-only
+```
+
+容器需要 `--privileged` 才能在内部使用 user/mount namespace、chroot 和
+overlayfs。因此该环境适合功能测试，不用于证明容器逃逸等安全边界。
+使用 rootless Podman 时，还需先为当前用户配置 `/etc/subuid` 和
+`/etc/subgid`；helper 会在构建前检查。
+
 ## 结构
 
 ```
