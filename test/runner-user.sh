@@ -144,6 +144,24 @@ if selected "writability-rules"; then
     run_user chmod 755 "$permissions_box/parent-readonly"
 fi
 
+if selected "dev-nodes"; then
+    echo
+    echo "=== user:dev-nodes ==="
+    project="$BASE/dev-nodes"
+    run_user mkdir -p "$project"
+    command='
+if [ -c /dev/null ] && : > /dev/null; then echo "[NULL=ok]"; else echo "[NULL=fail]"; fi
+z=$(head -c 8 /dev/zero | wc -c); echo "[ZERO_N=$z]"
+u=$(head -c 16 /dev/urandom | wc -c); echo "[URAND_N=$u]"
+r=$(head -c 8 /dev/random | wc -c); echo "[RAND_N=$r]"
+'
+    out=$(printf '%s\nexit\n' "$command" | run_user bash -c 'cd "$1" && timeout 20 "$2" enter' _ "$project" "$OVWS_BIN" 2>&1 || true)
+    assert_contains "4.8.1 /dev/null usable" "[NULL=ok]" "$out"
+    assert_contains "4.8.2 /dev/zero readable" "[ZERO_N=8]" "$out"
+    assert_contains "4.8.3 /dev/urandom readable" "[URAND_N=16]" "$out"
+    assert_contains "4.8.4 /dev/random readable" "[RAND_N=8]" "$out"
+fi
+
 echo
 echo "========================"
 echo "User PASS : $PASS"

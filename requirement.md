@@ -196,6 +196,16 @@ whiteout（overlayfs 中标记删除的字符设备）在遍历 upper 层时自�
 - [ ] 1. merge 成功后，自动删除该容器的 overlay 数据（等价于自动执行 `ovws rm`）
 - [ ] 2. merge 失败时保留 overlay 数据，不自动删除
 
+### 4.8 必要设备节点
+
+container 继承 host 的 `/dev`（不对 `/dev` 做 overlay 或整目录只读 bind），保证常用设备可用：
+
+- [ ] 1. `/dev/null` 为字符设备，可写（丢弃输出）
+- [ ] 2. `/dev/zero` 为字符设备，可读（零填充）
+- [ ] 3. `/dev/urandom` 为字符设备，可读（非阻塞熵）
+- [ ] 4. `/dev/random` 为字符设备，可读
+- [ ] 5. 不要求在 container 内 `mknod`；以 host 已有节点为准
+
 ---
 
 ## 5. 边界情况

@@ -107,7 +107,14 @@ mount --bind "$SANDBOX" "$SANDBOX" 2>/dev/null || true
 for d in bin usr lib lib64; do
     mount --bind -o ro "/$d" "$SANDBOX/$d" 2>/dev/null || true
 done
-mknod -m 666 "$SANDBOX/dev/null" c 1 3 2>/dev/null || true
+# req 4.8: bind host device nodes (userns 内 mknod 不可靠, 且 2>/dev/null
+# 在节点缺失时会落成普通文件)
+for dev in null zero random urandom; do
+    if [ -c "/dev/$dev" ]; then
+        touch "$SANDBOX/dev/$dev" 2>/dev/null || true
+        mount --bind "/dev/$dev" "$SANDBOX/dev/$dev" 2>/dev/null || true
+    fi
+done
 chroot "$SANDBOX" /bin/bash -c '
     set +e
     mount --make-rprivate /
@@ -122,6 +129,7 @@ chroot "$SANDBOX" /bin/bash -c '
 '
 rc=$?
 for d in bin usr lib lib64; do umount "$SANDBOX/$d" 2>/dev/null || true; done
+for dev in null zero random urandom; do umount "$SANDBOX/dev/$dev" 2>/dev/null || true; done
 umount "$SANDBOX" 2>/dev/null || true
 exit $rc
 EOF
