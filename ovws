@@ -11,6 +11,15 @@ abs_path() { cd "$1" 2>/dev/null && pwd; }
 
 die() { echo "Error: $*" >&2; exit 1; }
 
+# 容器名须为单一路径分量, 禁止路径分隔与遍历 (req 3.1.7)
+validate_container_name() {
+    local name="$1"
+    case "$name" in
+        ""|.|..|*/*|*\\*)
+            die "Invalid container name: $name" ;;
+    esac
+}
+
 usage() {
     cat <<EOF
 Usage: $OVWS <command> [args]
@@ -90,7 +99,7 @@ cmd_enter() {
     done <<< "$mounts_list"
     $has_submount && die "Refused: $root_dir contains mount points, unsupported"
 
-    # 名称: 无 name → 自动生成; 有 name → 不存在则创建, 已存在则重入
+    # 名称: 无 name → 自动生成; 有 name → 校验后创建或重入
     local ns; ns=$(ns_path)
     if [ -z "$name" ]; then
         name="container-$(date +%s)-$$"
@@ -98,6 +107,8 @@ cmd_enter() {
         while [ -d "$ns/$name" ]; do
             name="container-$(date +%s)-$$-$RANDOM"
         done
+    else
+        validate_container_name "$name"
     fi
     local container_dir="$ns/$name"
 
@@ -173,6 +184,7 @@ cmd_list() {
 cmd_rm() {
     [ $# -eq 0 ] && die "Usage: $OVWS rm <name>"
     local name="$1"
+    validate_container_name "$name"
     local ns; ns=$(ns_path)
     local container_dir="$ns/$name"
     [ ! -d "$container_dir" ] && die "Container '$name' not found"
@@ -189,6 +201,7 @@ cmd_rm() {
 cmd_merge() {
     [ $# -eq 0 ] && die "Usage: $OVWS merge <name>"
     local name="$1"
+    validate_container_name "$name"
     local ns; ns=$(ns_path)
     local container_dir="$ns/$name"
     [ ! -d "$container_dir" ] && die "Container '$name' not found"
