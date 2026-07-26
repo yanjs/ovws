@@ -83,7 +83,7 @@ def _files_differ(upper: str, lower: str) -> bool:
     except OSError:
         return True
 
-    # Different type
+    # Different type — caller should refuse; still report as differ for listing
     if stat.S_IFMT(su.st_mode) != stat.S_IFMT(sl.st_mode):
         return True
 
@@ -91,7 +91,14 @@ def _files_differ(upper: str, lower: str) -> bool:
     if stat.S_ISLNK(su.st_mode):
         return os.readlink(upper) != os.readlink(lower)
 
+    # Mode bits (metadata-only changes)
+    if stat.S_IMODE(su.st_mode) != stat.S_IMODE(sl.st_mode):
+        return True
+
     # Regular files: compare size first, then content
+    if not stat.S_ISREG(su.st_mode):
+        return False
+
     if su.st_size != sl.st_size:
         return True
 
@@ -111,32 +118,84 @@ def _files_differ(upper: str, lower: str) -> bool:
     return False
 
 
-def _collect_all(lower_root, dirpath, filenames, target, rel_dir):
-    """Recursively collect all paths under a deleted directory."""
-    for f in filenames:
-        rel = os.path.join(rel_dir, f) if rel_dir else f
-        target.append(rel)
-    # Subdirectories would be walked by os.walk
+def find_type_conflicts(lower_root: str, upper_root: str):
+    """Paths where upper and lower both exist but inode types differ (req 4.7.1.4)."""
+    lower_root = os.path.realpath(lower_root)
+    upper_root = os.path.realpath(upper_root)
+    conflicts = []
+
+    for dirpath, dirnames, filenames in os.walk(upper_root):
+        rel_dir = os.path.relpath(dirpath, upper_root)
+        if rel_dir == ".":
+            rel_dir = ""
+        for name in list(dirnames) + list(filenames):
+            rel = os.path.join(rel_dir, name) if rel_dir else name
+            upper_path = os.path.join(dirpath, name)
+            lower_path = os.path.join(lower_root, rel)
+            if _is_whiteout(upper_path):
+                continue
+            if not (os.path.lexists(lower_path)):
+                continue
+            try:
+                su = os.lstat(upper_path)
+                sl = os.lstat(lower_path)
+            except OSError:
+                continue
+            if stat.S_IFMT(su.st_mode) != stat.S_IFMT(sl.st_mode):
+                conflicts.append(rel)
+    return sorted(set(conflicts))
+
+
+def preflight_apply(lower_root: str, upper_root: str, files_to_copy, files_to_delete):
+    """Refuse apply if any copy target has an incompatible existing type (req 4.7.1.5)."""
+    for rel in files_to_copy:
+        src = os.path.join(upper_root, rel.rstrip("/"))
+        dst = os.path.join(lower_root, rel.rstrip("/"))
+        parent = os.path.dirname(dst)
+        if parent and os.path.lexists(parent) and not os.path.isdir(parent):
+            raise RuntimeError(f"type conflict: parent not a directory: {rel}")
+        if not os.path.lexists(dst):
+            continue
+        if _is_whiteout(src):
+            continue
+        try:
+            su = os.lstat(src)
+            sl = os.lstat(dst)
+        except OSError as e:
+            raise RuntimeError(f"preflight failed for {rel}: {e}") from e
+        if stat.S_IFMT(su.st_mode) != stat.S_IFMT(sl.st_mode):
+            raise RuntimeError(f"type conflict: {rel}")
+    for rel in files_to_delete:
+        path = os.path.join(lower_root, rel.rstrip("/"))
+        if os.path.lexists(path):
+            # deletion is always type-safe
+            pass
 
 
 # ─── Apply ────────────────────────────────────────────────────
 
 def apply_merge(lower_root: str, upper_root: str, files_to_copy, files_to_delete):
     """Apply the merge: copy new/modified, delete whiteout'd files."""
+    preflight_apply(lower_root, upper_root, files_to_copy, files_to_delete)
+
     for rel in files_to_copy:
         src = os.path.join(upper_root, rel)
         dst = os.path.join(lower_root, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        parent = os.path.dirname(dst)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         if os.path.islink(src):
             link_target = os.readlink(src)
-            if os.path.exists(dst) or os.path.islink(dst):
+            if os.path.lexists(dst):
                 os.remove(dst)
             os.symlink(link_target, dst)
         elif os.path.isdir(src):
             os.makedirs(dst, exist_ok=True)
-            shutil.copystat(src, dst)
+            shutil.copystat(src, dst, follow_symlinks=False)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
+            # ensure mode from upper (copy2 usually does; keep explicit for metadata-only)
+            os.chmod(dst, stat.S_IMODE(os.lstat(src).st_mode), follow_symlinks=False)
 
     for rel in files_to_delete:
         path = os.path.join(lower_root, rel)
@@ -206,6 +265,13 @@ def main():
         print("Scanning changes...")
         new_files, modified_files, deleted_files = walk_upper(lower, upper)
 
+        conflicts = find_type_conflicts(lower, upper)
+        if conflicts:
+            print("Error: type conflict (file↔directory); refuse merge:", file=sys.stderr)
+            for c in conflicts:
+                print(f"  {c}", file=sys.stderr)
+            sys.exit(1)
+
         # Summary
         print(f"\nChanges to apply:")
         for f in new_files:
@@ -233,8 +299,12 @@ def main():
                 print("Merge cancelled.")
                 sys.exit(1)
 
-        # Apply
-        apply_merge(lower, upper, new_files + modified_files, deleted_files)
+        # Apply (preflight inside apply_merge refuses incompatible targets before writes)
+        try:
+            apply_merge(lower, upper, new_files + modified_files, deleted_files)
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
         print("Merge complete.")
     finally:
         release_lock()

@@ -175,6 +175,9 @@
 - [ ] 1. 将当前名称空间下指定 container 的 overlay 写入 host 的对应路径
 - [ ] 2. 不提供子路径粒度，合入整个 `$OVWS_ROOT`
 - [ ] 3. host 和 overlay 都修改了同一文件，host 的改动被 overlay 覆盖
+- [ ] 4. 若同一路径在 host 与 upper 类型不同（文件↔目录等），**拒绝 merge** 并报错，不部分写入（不做复杂替换）
+- [ ] 5. apply 前做 preflight：目标类型不兼容则拒绝，避免半写入
+- [ ] 6. 文件权限位（mode）变更视为 update 并合入 host
 
 #### 4.7.2 安全确认机制
 
