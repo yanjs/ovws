@@ -7,6 +7,9 @@ box=$(sandbox_dir merge-basic)
 echo "host-orig" > "$box/f.txt"
 # 在容器运行前就建好将被删除的文件，使容器 rm 产生 whiteout
 echo "to-delete" > "$box/to-delete.txt"
+# 未触碰的 host 子目录不会出现在 upper 中，合入时必须保留
+mkdir -p "$box/untouched"
+echo "keep" > "$box/untouched/keep.txt"
 
 name=$(auto_container "$box" <<'EOF'
 echo "container-merged" > f.txt
@@ -24,6 +27,8 @@ assert_eq "4.7.1.1 合入后 new.txt 内容" "container-new" "$(cat "$box/new.tx
 assert_eq "4.7.1.3 overlay 覆盖 host 同名改动" "container-merged" "$(cat "$box/f.txt")"
 # 4.7.1.2: 不提供子路径粒度，整个 root 合入 (new + delete 都生效)
 assert_not_exist "4.7.1.2 删除也合入 host" "$box/to-delete.txt"
+# upper 中缺失表示未修改，而不是删除
+assert_eq "4.7.1.1 保留未触碰的 host 子目录" "keep" "$(cat "$box/untouched/keep.txt" 2>/dev/null)"
 
 summary
 teardown

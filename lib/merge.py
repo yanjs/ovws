@@ -14,7 +14,7 @@ def walk_upper(lower_root: str, upper_root: str):
     Returns:
       new: files that exist only in upper
       modified: files that differ between upper and lower
-      deleted: whiteout entries (c 0:0) or files present only in lower
+      deleted: whiteout entries (c 0:0)
     """
     new_files = []
     modified_files = []
@@ -62,35 +62,6 @@ def walk_upper(lower_root: str, upper_root: str):
             else:
                 if _files_differ(upper_path, lower_path):
                     modified_files.append(rel)
-
-    # Walk lower to detect directories that were fully removed in upper
-    # (handled by whiteout dirs or by noting that upper dir doesn't exist)
-    for dirpath, dirnames, filenames in os.walk(lower_root):
-        rel_dir = os.path.relpath(dirpath, lower_root)
-        if rel_dir == ".":
-            rel_dir = ""
-
-        upper_dir = os.path.join(upper_root, rel_dir) if rel_dir else upper_root
-        if not os.path.exists(upper_dir):
-            # The entire directory was deleted in upper (has whiteout covering it)
-            if rel_dir:
-                deleted_files.append(rel_dir + "/")
-            # Don't walk further into this directory
-            dirnames.clear()
-            filenames.clear()
-            continue
-
-        # Check for dir deletions
-        for d in list(dirnames):
-            rel = os.path.join(rel_dir, d) if rel_dir else d
-            upper_d = os.path.join(upper_root, rel)
-            if not os.path.exists(upper_d) and not _is_whiteout(os.path.join(upper_root, "..", d)):
-                # upper doesn't have this dir - check if it's deleted via whiteout
-                upper_parent = os.path.join(upper_root, rel_dir) if rel_dir else upper_root
-                whiteout_path = os.path.join(upper_parent, d)
-                if os.path.exists(whiteout_path) and _is_whiteout(whiteout_path):
-                    deleted_files.append(rel + "/")
-                    dirnames.remove(d)
 
     return sorted(set(new_files)), sorted(set(modified_files)), sorted(set(deleted_files))
 
