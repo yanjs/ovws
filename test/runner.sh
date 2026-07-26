@@ -36,15 +36,25 @@ for t in $tests; do
     echo
     echo "=== $(basename "$t") ==="
     # Run each test inside the chroot sandbox (run_in_sandbox from harness).
-    out=$(bash -c '. "'"$TEST_DIR"'/lib/harness.sh"; run_in_sandbox "'"$t"'"')
+    out=$(bash -c '. "'"$TEST_DIR"'/lib/harness.sh"; run_in_sandbox "'"$t"'"' 2>&1)
+    rc=$?
     echo "$out"
     line=$(echo "$out" | grep -oE '\[pass=[0-9]+ fail=[0-9]+ xfail=[0-9]+ xpass=[0-9]+ skip=[0-9]+\]' | tail -1)
     if [ -n "$line" ]; then
-        TOTAL_PASS=$((TOTAL_PASS + $(get_val "$line" pass)))
-        TOTAL_FAIL=$((TOTAL_FAIL + $(get_val "$line" fail)))
+        pass=$(get_val "$line" pass)
+        fail=$(get_val "$line" fail)
+        TOTAL_PASS=$((TOTAL_PASS + pass))
+        TOTAL_FAIL=$((TOTAL_FAIL + fail))
         TOTAL_XFAIL=$((TOTAL_XFAIL + $(get_val "$line" xfail)))
         TOTAL_XPASS=$((TOTAL_XPASS + $(get_val "$line" xpass)))
         TOTAL_SKIP=$((TOTAL_SKIP + $(get_val "$line" skip)))
+        if [ "$rc" -ne 0 ] && [ "$fail" -eq 0 ]; then
+            echo "  ✗ test process exited with status $rc"
+            TOTAL_FAIL=$((TOTAL_FAIL + 1))
+        fi
+    else
+        echo "  ✗ test produced no summary (exit status $rc)"
+        TOTAL_FAIL=$((TOTAL_FAIL + 1))
     fi
 done
 
