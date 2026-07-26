@@ -13,9 +13,9 @@ import argparse
 import os
 import sys
 
-# 需只读 bind 的系统目录 (req 4.2.2.3/4/5)
-# /home 不在此列 —— ro /home 会锁死 /home 下穿透目录挂载点 (如 ~/.ccache)
-READONLY_SYS_DIRS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
+# 需只读 bind 的 host 目录 (req 4.2.2.1/3/4/6)
+# 穿透目录会先暂存，再在只读 bind 之后重新挂载为可写。
+READONLY_SYS_DIRS = ("/home", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
 
 
 def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
@@ -23,17 +23,24 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
 
     挂载序列 (顺序敏感):
       1. make-rprivate /
-      2. 暂存 root 内穿透目录到 root 外 stage (overlay 前, bind 源=host 真实)
+      2. 暂存会被 overlay/只读 bind 覆盖的穿透目录到 /tmp stage
       3. 挂 overlay 到 merged_dir
-      4. bind merged_dir -> root_dir (overlay 覆盖 root 视图)
-      5. bind stage (host 真实) -> root 内穿透目录 (覆盖 overlay)
-      6. 系统目录 bind -o ro
+      4. host 目录 bind -o ro
+      5. bind merged_dir -> root_dir (overlay 覆盖只读 host 视图)
+      6. bind stage (host 真实) -> 穿透目录 (恢复显式可写例外)
       7. 设 OVWS_ROOT, cd, exec bash
 
-    root 外的穿透目录无需 bind: namespace 内该路径未被 overlay 覆盖, 本就是 host 真实.
+    /tmp 等未被覆盖的穿透目录保持原 mount，避免把 /tmp bind 到自身内部。
     """
-    # root 内的穿透目录 (需暂存 + bind 回覆盖 overlay)
-    inner_pt = [d for d in pass_dirs if d.startswith(root_dir + "/")]
+    def is_under(path, parent):
+        return path == parent or path.startswith(parent.rstrip("/") + "/")
+
+    covered_pt = [
+        d for d in pass_dirs
+        if is_under(d, root_dir)
+        or any(is_under(d, sys_dir) for sys_dir in READONLY_SYS_DIRS)
+    ]
+    staged_pt = [(d, f"$stage_dir/{i}") for i, d in enumerate(covered_pt)]
 
     lines = [
         "#!/bin/bash",
@@ -42,14 +49,12 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
         "# 关闭 mount 传播",
         "mount --make-rprivate /",
         "",
-        "# 1. root 外暂存区 (host 真实穿透目录快照)",
+        "# 1. /tmp 暂存区 (host 真实穿透目录)",
         "stage_dir=$(mktemp -d)",
     ]
 
-    # 2. 暂存 root 内穿透目录 (overlay 前)
-    for d in inner_pt:
-        rel = d[len(root_dir) + 1:]
-        stage_d = f"$stage_dir/{rel}"  # $ 字面量, Python 不展开
+    # 2. 在任何只读 bind 之前暂存会被覆盖的穿透目录
+    for d, stage_d in staged_pt:
         lines.append(f'mkdir -p "{stage_d}" && if [ -d "{d}" ]; then mount --bind "{d}" "{stage_d}"; fi')
 
     lines += [
@@ -57,23 +62,23 @@ def generate_script(root_dir, upper_dir, work_dir, merged_dir, pass_dirs):
         "# 3. 挂载 overlay",
         f'mount -t overlay overlay -o lowerdir="{root_dir}",upperdir="{upper_dir}",workdir="{work_dir}" "{merged_dir}"',
         "",
-        "# 4. 用 overlay 替换当前目录",
-        f'mount --bind "{merged_dir}" "{root_dir}"',
-        "",
-        "# 5. root 内穿透目录: bind 暂存(host 真实) 覆盖 overlay",
+        "# 4. host 目录只读 (显式穿透目录稍后恢复为可写)",
     ]
 
-    # 5. bind stage -> root 内穿透目录 (overlay 后)
-    for d in inner_pt:
-        rel = d[len(root_dir) + 1:]
-        stage_d = f"$stage_dir/{rel}"
-        lines.append(f'if [ -d "{d}" ]; then mount --bind "{stage_d}" "{d}"; fi')
-
-    # 6. 系统目录只读
-    lines.append("")
-    lines.append("# 6. 系统目录只读 (bind -o ro)")
     for sys_dir in READONLY_SYS_DIRS:
         lines.append(f'mount --bind -o ro "{sys_dir}" "{sys_dir}" 2>/dev/null || true')
+
+    lines += [
+        "",
+        "# 5. 用 overlay 替换当前目录",
+        f'mount --bind "{merged_dir}" "{root_dir}"',
+        "",
+        "# 6. bind 暂存(host 真实) -> 穿透目录",
+    ]
+
+    # 6. 在只读 host 视图和 overlay 之后恢复显式可写穿透目录
+    for d, stage_d in staged_pt:
+        lines.append(f'if [ -d "{d}" ]; then mount --bind "{stage_d}" "{d}"; fi')
 
     # 7. 环境变量 + cd + exec
     lines += [

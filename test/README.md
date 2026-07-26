@@ -73,8 +73,6 @@ test/
 
 | req | 现象 | 根因 |
 |-----|------|------|
-| 4.2.2.1 | `$OVWS_ROOT` 以外未只读，`$HOME` 写入泄漏 | enter 脚本缺 `mount --bind / + remount,ro /` (`ovws:124-160`) |
-| 4.2.2.3/5/6 | `/etc`、`/`、`/home/other-user` 未靠 mount-ro 拒绝 | 同上；沙箱内 mapped-root 可写 |
 | 4.2.3 | host 只读子目录 container 内仍可写 | `--map-root-user` 绕过 555 权限检查 |
 | 3.1.5 | `ovws enter <新名>` 报 not found | 无 create 命令；enter 对新建场景拒绝 |
 | 4.4.2/4.4.3 | root 内 `--passthrough` 未覆盖 overlay | bind 顺序/路径解析有误 (`ovws:141-147`) |

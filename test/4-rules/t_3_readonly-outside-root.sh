@@ -1,7 +1,6 @@
 #!/bin/bash
 # req 4.2.2: $OVWS_ROOT 以外的目录在 container 内只读
-# 实现: 对 /etc /usr /bin /sbin /lib /lib64 /opt 做 bind -o ro (系统目录)
-# 取舍: /home 不 ro (会锁死 /home 下穿透目录如 ~/.ccache), 故 $HOME/other-user 不受保护
+# 实现: host 目录先 bind -o ro，再挂 overlay root 和显式穿透目录作为可写例外
 . "$(dirname "$0")/../lib/harness.sh"
 setup
 
@@ -32,16 +31,13 @@ else
     assert_contains "4.2.2.5 / 只读" "[MARK_ROOT=denied]" "$out"
 fi
 
-# 4.2.2.1: $HOME 外只读 — 取舍, /home 不 ro, $HOME 仍可写泄漏 (xfail)
+# 4.2.2.1: $HOME 中 $OVWS_ROOT 和穿透目录以外只读
 host_after=$(cat "$probe" 2>/dev/null)
-xfail "4.2.2.1 \$HOME 外只读 (取舍: /home 不 ro 保护穿透目录)" \
-    assert_contains "4.2.2.1 \$HOME 外只读" "[MARK_HOME=denied]" "$out"
-xfail "4.2.2.1 host 探针未被泄漏写入 (取舍: 同上)" \
-    assert_eq "4.2.2.1 host 探针内容不变" "host" "$host_after"
+assert_contains "4.2.2.1 \$HOME 外只读" "[MARK_HOME=denied]" "$out"
+assert_eq "4.2.2.1 host 探针内容不变" "host" "$host_after"
 
-# 4.2.2.6: /home/other-user 不可写 — 同取舍, 不 ro /home (xfail)
-xfail "4.2.2.6 /home/other-user 不可写 (取舍: /home 不 ro)" \
-    assert_contains "4.2.2.6 /home/other-user 不可写" "[MARK_OTHERHOME=denied]" "$out"
+# 4.2.2.6: /home/other-user 不可写
+assert_contains "4.2.2.6 /home/other-user 不可写" "[MARK_OTHERHOME=denied]" "$out"
 
 rm -f "$probe" /should-not-root 2>/dev/null
 
